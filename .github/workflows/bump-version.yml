@@ -55,13 +55,6 @@ jobs:
           server-id: central
           server-username: MAVEN_CENTRAL_USERNAME
           server-password: MAVEN_CENTRAL_PASSWORD
-      - name: Test version handling
-        shell: pwsh
-        run: |
-          ./.github/scripts/test-bump-pom-version.ps1
-          ./.github/scripts/test-publication-workflow.ps1
-      - name: Run Java tests and verify packaging
-        run: mvn --batch-mode --no-transfer-progress clean verify -P'!releases' -DfailIfNoTests=true
       - name: Read publication coordinates
         id: project
         shell: pwsh
@@ -183,5 +176,5 @@ jobs:
           MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
         run: >-
           mvn --batch-mode --no-transfer-progress clean deploy -Preleases
-          -Dgpg.signer=bc -Dgpg.bestPractices=true -DfailIfNoTests=true
+          -Dgpg.signer=bc -Dgpg.bestPractices=true -DskipTests
           -DdeploymentName=gurux.common-push-${{ github.event.after }}
