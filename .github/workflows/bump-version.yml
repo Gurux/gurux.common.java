@@ -25,58 +25,163 @@
 # SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
 # --------------------------------------------------------------------------
 
-name: Increment POM version after push
+name: Publish master pushes to Maven Central
 
 on:
   push:
     branches:
-      - '**'
+      - master
 
 permissions:
   contents: write
 
 jobs:
-  increment-version:
+  publish:
     if: github.event.deleted == false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
-      - name: Check out the pushed branch
+      - name: Check out the exact pushed commit
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.event.after }}
           fetch-depth: 0
-      - name: Test version increment logic
+      - name: Set up Java and Maven Central settings
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+      - name: Test version handling
         shell: pwsh
-        run: ./.github/scripts/test-bump-pom-version.ps1
-      - name: Increment and push the project version
+        run: |
+          ./.github/scripts/test-bump-pom-version.ps1
+          ./.github/scripts/test-publication-workflow.ps1
+      - name: Run Java tests and verify packaging
+        run: mvn --batch-mode --no-transfer-progress clean verify -P'!releases' -DfailIfNoTests=true
+      - name: Read publication coordinates
+        id: project
+        shell: pwsh
+        run: |
+          $pom = [xml](Get-Content -LiteralPath pom.xml -Raw)
+          $group = [string] $pom.project.groupId
+          $artifact = [string] $pom.project.artifactId
+          if ($group -notmatch '^[A-Za-z0-9_.-]+$' -or $artifact -notmatch '^[A-Za-z0-9_.-]+$') {
+              throw 'Explicit Maven groupId and artifactId are required.'
+          }
+          "repository_root=$($group.Replace('.', '/'))/$artifact" >> $env:GITHUB_OUTPUT
+          "artifact_id=$artifact" >> $env:GITHUB_OUTPUT
+      - name: Check publishing credentials
         shell: bash
         env:
-          TARGET_BRANCH: ${{ github.ref_name }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+        run: |
+          set -euo pipefail
+          for name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD MAVEN_GPG_KEY; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing publishing credential: $name. See .github/PUBLISHING.md."
+              exit 1
+            fi
+          done
+      - name: Reserve a unique release version on master
+        id: release
+        shell: bash
+        env:
           PUSH_SHA: ${{ github.event.after }}
+          REPOSITORY_ROOT: ${{ steps.project.outputs.repository_root }}
+          ARTIFACT_ID: ${{ steps.project.outputs.artifact_id }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          marker="Version-Bump-For: $TARGET_BRANCH@$PUSH_SHA"
-          # Each push has its own job. Retry against the latest branch tip if another
-          # job or user pushes first; never force-push or overwrite their commits.
+          marker="Maven-Release-For: master@$PUSH_SHA"
+          version_script="$GITHUB_WORKSPACE/.github/scripts/bump-pom-version.ps1"
+          counter_dir="$(mktemp -d "$RUNNER_TEMP/maven-version.XXXXXX")"
+          git fetch --no-tags origin refs/heads/master
+          git worktree add --detach "$counter_dir" FETCH_HEAD
           for attempt in 1 2 3 4 5; do
-            git fetch --no-tags origin "refs/heads/$TARGET_BRANCH"
-            git checkout -B automated-version-bump FETCH_HEAD
-            # A rerun of an already completed job must not increment a second time.
-            if git log --format=%B --fixed-strings --grep="$marker" | grep -Fx "$marker" >/dev/null; then
-              echo 'This push already has a version increment.'
+            git fetch --no-tags origin refs/heads/master
+            tip="$(git rev-parse FETCH_HEAD)"
+            git -C "$counter_dir" checkout --detach "$tip"
+            reserved="$(git log "$tip" --format=%H --fixed-strings --grep="$marker" -1)"
+            if [[ -n "$reserved" ]]; then
+              git show "$reserved:pom.xml" > "$RUNNER_TEMP/reserved-pom.xml"
+              version="$(pwsh -NoLogo -NoProfile -File "$version_script" -PomPath "$RUNNER_TEMP/reserved-pom.xml" -ReadCurrent | tr -d '\r')"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            version="$(pwsh -NoLogo -NoProfile -File .github/scripts/bump-pom-version.ps1)"
-            git add -- pom.xml
-            git commit -m "chore: bump version to $version" -m "$marker" -- pom.xml
-            if git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
-              echo "Incremented project version to $version."
+            unused=false
+            for candidate in {1..100}; do
+              version="$(pwsh -NoLogo -NoProfile -File "$version_script" -PomPath "$counter_dir/pom.xml" -Release | tr -d '\r')"
+              status="$(curl --silent --show-error --location --retry 3 --output /dev/null --write-out '%{http_code}' \
+                "https://repo.maven.apache.org/maven2/$REPOSITORY_ROOT/$version/$ARTIFACT_ID-$version.pom")"
+              case "$status" in
+                404) unused=true; break ;;
+                200) echo "Version $version is already published; trying the next patch." ;;
+                *) echo "::error::Unable to check release availability (HTTP $status)."; exit 1 ;;
+              esac
+            done
+            if [[ "$unused" != true ]]; then
+              echo '::error::No unused version found within 100 patch increments.'
+              exit 1
+            fi
+            git -C "$counter_dir" add -- pom.xml
+            git -C "$counter_dir" commit -m "chore: reserve Maven Central version $version" -m "$marker" -- pom.xml
+            if git -C "$counter_dir" push origin HEAD:refs/heads/master; then
+              echo "version=$version" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "Push attempt $attempt failed; retrying against the latest branch."
+            echo "Reservation push attempt $attempt failed; retrying from the latest master."
           done
-          echo 'Version push failed after five attempts. Check branch rules and workflow write permissions.' >&2
+          echo '::error::Unable to reserve a release version. Check branch rules and workflow write permissions.'
           exit 1
+      - name: Set the release version on the pushed source
+        id: coordinates
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+              throw 'The reserved version must be a non-SNAPSHOT release.'
+          }
+          & ./.github/scripts/bump-pom-version.ps1 -SetVersion $env:RELEASE_VERSION
+          $pom = [xml](Get-Content -LiteralPath pom.xml -Raw)
+          $group = [string] $pom.project.groupId
+          $artifact = [string] $pom.project.artifactId
+          if ($group -notmatch '^[A-Za-z0-9_.-]+$' -or $artifact -notmatch '^[A-Za-z0-9_.-]+$') {
+              throw 'Explicit Maven groupId and artifactId are required.'
+          }
+          $version = $env:RELEASE_VERSION
+          $path = "$($group.Replace('.', '/'))/$artifact/$version/$artifact-$version.pom"
+          "repository_path=$path" >> $env:GITHUB_OUTPUT
+          "Publishing $group`:$artifact`:$version from $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+      - name: Check whether this release is already published
+        id: central
+        shell: bash
+        env:
+          REPOSITORY_PATH: ${{ steps.coordinates.outputs.repository_path }}
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error --location --retry 3 --output /dev/null --write-out '%{http_code}' \
+            "https://repo.maven.apache.org/maven2/$REPOSITORY_PATH")"
+          case "$status" in
+            200) echo 'published=true' >> "$GITHUB_OUTPUT" ;;
+            404) echo 'published=false' >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::Unable to check Maven Central (HTTP $status)."; exit 1 ;;
+          esac
+      - name: Sign and publish to Maven Central
+        if: steps.central.outputs.published == 'false'
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: >-
+          mvn --batch-mode --no-transfer-progress clean deploy -Preleases
+          -Dgpg.signer=bc -Dgpg.bestPractices=true -DfailIfNoTests=true
+          -DdeploymentName=gurux.common-push-${{ github.event.after }}

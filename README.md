@@ -78,7 +78,6 @@ receive operations. Each connection should own its own buffer.
 - [Asynchronous media and cancellation](docs/async-media.md)
 - [Java naming migration and compatibility exceptions](docs/java-naming.md)
 - [Building, tests and JavaDoc](docs/building.md)
-- [Automatic POM version increments after push](docs/versioning.md)
 - [Localized messages for Common and other components](docs/localization.md)
 - [Project instruction compliance](docs/project-compliance.md)
 

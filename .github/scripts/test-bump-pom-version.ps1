@@ -106,6 +106,35 @@ try {
         Assert-Equal $text ([IO.File]::ReadAllText($path)) 'Rejected input unchanged'
         $passed++
     }
+    foreach ($case in @(
+        @('2.0.1-SNAPSHOT', '2.0.2'),
+        @('2.0.9-SNAPSHOT', '2.0.10'),
+        @('2.0.1', '2.0.2')
+    )) {
+        $text = '<project><version>' + $case[0] + '</version></project>'
+        [IO.File]::WriteAllText($path, $text, $utf8)
+        Assert-Equal $case[0] (& $scriptPath -PomPath $path -ReadCurrent) 'Current version'
+        Assert-Equal $case[1] (& $scriptPath -PomPath $path -Release -DryRun) 'Release preview'
+        Assert-Equal $text ([IO.File]::ReadAllText($path)) 'Release preview unchanged'
+        Assert-Equal $case[1] (& $scriptPath -PomPath $path -Release) 'Release version'
+        $passed++
+    }
+    $text = '<project><version>2.0.1-SNAPSHOT</version><dependency><version>4.13.2</version></dependency></project>'
+    [IO.File]::WriteAllText($path, $text, $utf8)
+    Assert-Equal '2.0.8' (& $scriptPath -PomPath $path -SetVersion '2.0.8') 'Set reserved release on older source'
+    Assert-Equal '2.0.8' (& $scriptPath -PomPath $path -ReadCurrent) 'Read reserved release'
+    Assert-Equal ($text.Replace('2.0.1-SNAPSHOT', '2.0.8')) ([IO.File]::ReadAllText($path)) 'Dependencies unchanged when setting release'
+    $passed++
+    $before = [IO.File]::ReadAllText($path)
+    $failed = $false
+    try {
+        & $scriptPath -PomPath $path -SetVersion '2.0.2-RC1' | Out-Null
+    } catch {
+        $failed = $true
+    }
+    Assert-Equal $true $failed 'Invalid explicit release rejected'
+    Assert-Equal $before ([IO.File]::ReadAllText($path)) 'Invalid explicit release unchanged'
+    $passed++
     Write-Output "Passed $passed version increment tests."
 } finally {
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)

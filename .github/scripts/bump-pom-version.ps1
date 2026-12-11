@@ -35,6 +35,12 @@ whitespace and line endings. Supports numeric major.minor.patch with an optional
 No Git commands, tags, publishing or Maven release goals are executed.
 .PARAMETER PomPath
 POM to update; defaults to the repository root pom.xml relative to this script.
+.PARAMETER Release
+Removes the SNAPSHOT suffix from the incremented version for a Central release.
+.PARAMETER SetVersion
+Sets an explicit validated version instead of incrementing it.
+.PARAMETER ReadCurrent
+Reads the explicit project version without changing the file.
 .PARAMETER DryRun
 Prints the next version without writing the POM.
 .OUTPUTS
@@ -42,9 +48,18 @@ The new project version as a single string.
 .EXAMPLE
 pwsh -File .github/scripts/bump-pom-version.ps1 -DryRun
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Increment')]
 param(
     [string] $PomPath = (Join-Path $PSScriptRoot '../../pom.xml'),
+    [Parameter(ParameterSetName = 'Increment')]
+    [switch] $Release,
+    [Parameter(Mandatory, ParameterSetName = 'Set')]
+    [ValidatePattern('^\d+\.\d+\.\d+(?:-SNAPSHOT)?$')]
+    [string] $SetVersion,
+    [Parameter(Mandatory, ParameterSetName = 'Read')]
+    [switch] $ReadCurrent,
+    [Parameter(ParameterSetName = 'Increment')]
+    [Parameter(ParameterSetName = 'Set')]
     [switch] $DryRun
 )
 
@@ -79,14 +94,25 @@ if ($versions.Count -ne 1 -or @($versions[0].ChildNodes | Where-Object { $_.Node
     throw 'Expected exactly one explicit project/version value.'
 }
 $oldVersion = $versions[0].InnerText.Trim()
-$match = [regex]::Match($oldVersion, '^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<suffix>-SNAPSHOT)?$')
-if (-not $match.Success) {
-    throw "Unsupported project version: $oldVersion"
+if ($ReadCurrent) {
+    Write-Output $oldVersion
+    return
 }
-$patch = [Numerics.BigInteger]::Parse($match.Groups['patch'].Value, [Globalization.CultureInfo]::InvariantCulture) + 1
-$newVersion = '{0}.{1}.{2}{3}' -f $match.Groups['major'].Value, $match.Groups['minor'].Value,
-    $patch.ToString([Globalization.CultureInfo]::InvariantCulture), $match.Groups['suffix'].Value
-
+if ($PSCmdlet.ParameterSetName -eq 'Set') {
+    $newVersion = $SetVersion
+} else {
+    $match = [regex]::Match($oldVersion, '^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<suffix>-SNAPSHOT)?$')
+    if (-not $match.Success) {
+        throw "Unsupported project version: $oldVersion"
+    }
+    $patch = [Numerics.BigInteger]::Parse($match.Groups['patch'].Value, [Globalization.CultureInfo]::InvariantCulture) + 1
+    $suffix = $match.Groups['suffix'].Value
+    if ($Release) {
+        $suffix = ''
+    }
+    $newVersion = '{0}.{1}.{2}{3}' -f $match.Groups['major'].Value, $match.Groups['minor'].Value,
+        $patch.ToString([Globalization.CultureInfo]::InvariantCulture), $suffix
+}
 # Locate the actual root version element rather than matching comments or dependencies.
 $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($text), $settings)
 $elementOffset = -1
