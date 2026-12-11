@@ -1,36 +1,29 @@
-//
 // --------------------------------------------------------------------------
-//  Gurux Ltd
-// 
+// Gurux Ltd
 //
+// Copyright (c) Gurux Ltd.
 //
-// Filename:        $HeadURL$
+// This file is part of Gurux Device Framework.
 //
-// Version:         $Revision$,
-//                  $Date$
-//                  $Author$
+// Commit: $Format:%H$
+// Date:   $Format:%cI$
 //
-// Copyright (c) Gurux Ltd
+// This software is available under either of the following licenses:
 //
-//---------------------------------------------------------------------------
+// 1. GNU General Public License, version 2 only (GPL-2.0-only).
+//    See the LICENSE file included with this distribution.
 //
-//  DESCRIPTION
+// 2. A commercial license granted by Gurux Ltd under a separate written
+//    agreement. Use under this option requires a valid commercial license
+//    and is governed by the terms of that agreement.
 //
-// This file is a part of Gurux Device Framework.
+// If you have not obtained a commercial license from Gurux Ltd,
+// use of this software is governed by GPL-2.0-only.
 //
-// Gurux Device Framework is Open Source software; you can redistribute it
-// and/or modify it under the terms of the GNU General Public License 
-// as published by the Free Software Foundation; version 2 of the License.
-// Gurux Device Framework is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of 
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
-// See the GNU General Public License for more details.
+// Commercial licensing: https://www.gurux.fi/
 //
-// More information of Gurux products: http://www.gurux.org
-//
-// This code is licensed under the GNU General Public License v2. 
-// Full text may be retrieved at http://www.gnu.org/licenses/gpl-2.0.txt
-//---------------------------------------------------------------------------
+// SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
+// --------------------------------------------------------------------------
 
 package gurux.common;
 
@@ -51,7 +44,7 @@ public interface IGXMedia {
      * Start to listen media events.
      * 
      * @param listener
-     *                 Listener class.
+     *            Listener class.
      */
     void addListener(IGXMediaListener listener);
 
@@ -59,7 +52,7 @@ public interface IGXMedia {
      * Stop to listen media events.
      * 
      * @param listener
-     *                 Listener class.
+     *            Listener class.
      */
     void removeListener(IGXMediaListener listener);
 
@@ -67,7 +60,7 @@ public interface IGXMedia {
      * Copies the content of the media to target media.
      * 
      * @param target
-     *               Target media.
+     *            Target media.
      */
     void copy(Object target);
 
@@ -92,7 +85,7 @@ public interface IGXMedia {
      * Set new trace level.
      * 
      * @param value
-     *              Trace level.
+     *            Trace level.
      */
     void setTrace(TraceLevel value);
 
@@ -100,7 +93,7 @@ public interface IGXMedia {
      * Opens the media.
      * 
      * @throws Exception
-     *                   Occurred exception.
+     *             Occurred exception.
      */
     void open() throws Exception;
 
@@ -123,11 +116,11 @@ public interface IGXMedia {
      * operation was successful, is expected.
      * 
      * @param data
-     *                 Data to send to the device.
+     *            Data to send to the device.
      * @param receiver
-     *                 Media depend information of the receiver (optional).
+     *            Media depend information of the receiver (optional).
      * @throws Exception
-     *                   Occurred exception.
+     *             Occurred exception.
      * @see IGXMedia#receive receive
      */
     void send(Object data, String receiver) throws Exception;
@@ -150,7 +143,7 @@ public interface IGXMedia {
      * Set media settings.
      * 
      * @param value
-     *              Media settings as a XML string.
+     *            Media settings as a XML string.
      */
     void setSettings(String value);
 
@@ -163,23 +156,33 @@ public interface IGXMedia {
     Object getSynchronous();
 
     /**
-     * Checks if the connection is in synchronous mode.
+     * Checks whether buffered synchronous mode is active. Media implementations
+     * implement this original accessor to report their current buffering state.
      * 
-     * @return True, if the connection is in synchronous mode.
+     * @return true when synchronous mode is active
      */
     boolean getIsSynchronous();
+
+    /**
+     * Returns the synchronous state through the original accessor.
+     *
+     * @return the state reported by {@link #getIsSynchronous()}
+     */
+    default boolean isSynchronous() {
+        return getIsSynchronous();
+    }
 
     /**
      * Waits for more reply data After SendSync if whole packet is not received
      * yet.
      * 
      * @param <T>
-     *             Media type.
+     *            Media type.
      * @param args
-     *             Receive data arguments.
+     *            Receive data arguments.
      * @return True, if the send operation was successful.
      * @see IGXMedia#send send
-     * @see IGXMedia#getIsSynchronous getIsSynchronous
+     * @see IGXMedia#isSynchronous isSynchronous
      */
     <T> boolean receive(ReceiveParameters<T> args);
 
@@ -231,7 +234,7 @@ public interface IGXMedia {
      * Set End of packet.
      * 
      * @param value
-     *              Used end of packet.
+     *            Used end of packet.
      */
     void setEop(Object value);
 
@@ -246,7 +249,7 @@ public interface IGXMedia {
      * Set visible controls on the properties dialog.
      * 
      * @param value
-     *              Visible controls.
+     *            Visible controls.
      */
     void setConfigurableSettings(int value);
 
@@ -254,7 +257,7 @@ public interface IGXMedia {
      * Shows the media Properties dialog.
      * 
      * @param parent
-     *               Parent window.
+     *            Parent window.
      * @return Returns true if user has accepted changes.
      */
     boolean properties(javax.swing.JFrame parent);

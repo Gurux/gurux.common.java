@@ -1,38 +1,33 @@
-//
 // --------------------------------------------------------------------------
-//  Gurux Ltd
-// 
+// Gurux Ltd
 //
+// Copyright (c) Gurux Ltd.
 //
-// Filename:        $HeadURL$
+// This file is part of Gurux Device Framework.
 //
-// Version:         $Revision$,
-//                  $Date$
-//                  $Author$
+// Commit: $Format:%H$
+// Date:   $Format:%cI$
 //
-// Copyright (c) Gurux Ltd
+// This software is available under either of the following licenses:
 //
-//---------------------------------------------------------------------------
+// 1. GNU General Public License, version 2 only (GPL-2.0-only).
+//    See the LICENSE file included with this distribution.
 //
-//  DESCRIPTION
+// 2. A commercial license granted by Gurux Ltd under a separate written
+//    agreement. Use under this option requires a valid commercial license
+//    and is governed by the terms of that agreement.
 //
-// This file is a part of Gurux Device Framework.
+// If you have not obtained a commercial license from Gurux Ltd,
+// use of this software is governed by GPL-2.0-only.
 //
-// Gurux Device Framework is Open Source software; you can redistribute it
-// and/or modify it under the terms of the GNU General Public License 
-// as published by the Free Software Foundation; version 2 of the License.
-// Gurux Device Framework is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of 
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
-// See the GNU General Public License for more details.
+// Commercial licensing: https://www.gurux.fi/
 //
-// More information of Gurux products: http://www.gurux.org
-//
-// This code is licensed under the GNU General Public License v2. 
-// Full text may be retrieved at http://www.gnu.org/licenses/gpl-2.0.txt
-//---------------------------------------------------------------------------
+// SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
+// --------------------------------------------------------------------------
 
 package gurux.io;
+
+import gurux.common.Messages;
 
 /**
  * Enumerates supported serial communication baud rates.
@@ -41,7 +36,7 @@ package gurux.io;
  * can be converted to and from its integer representation using
  * {@link #getValue()} and {@link #forValue(int)}.
  * </p>
- * 
+ *
  * @author Gurux Ltd.
  */
 public enum BaudRate {
@@ -113,7 +108,7 @@ public enum BaudRate {
 
     /**
      * Returns the mapping from integer values to enum constants.
-     * 
+     *
      * @return Mapping of numeric baud rates to {@link BaudRate} values.
      */
     private static java.util.HashMap<Integer, BaudRate> getMappings() {
@@ -129,7 +124,7 @@ public enum BaudRate {
 
     /**
      * Creates an enum constant and registers it in the integer lookup table.
-     * 
+     *
      * @param value
      *              Numeric baud rate.
      */
@@ -140,7 +135,7 @@ public enum BaudRate {
 
     /**
      * Returns the numeric baud rate represented by this enum constant.
-     * 
+     *
      * @return Baud rate value.
      */
     public int getValue() {
@@ -149,7 +144,7 @@ public enum BaudRate {
 
     /**
      * Returns the enum constant matching the specified numeric baud rate.
-     * 
+     *
      * @param value
      *              Numeric baud rate.
      * @return Matching {@link BaudRate} value.
@@ -160,7 +155,7 @@ public enum BaudRate {
     public static BaudRate forValue(final int value) {
         BaudRate ret = getMappings().get(value);
         if (ret == null) {
-            throw new IllegalArgumentException("Invalid Baudrate enum value.");
+            throw new IllegalArgumentException(Messages.get("InvalidBaudRate"));
         }
         return ret;
     }
@@ -168,19 +163,19 @@ public enum BaudRate {
     /**
      * Parses a string into a {@link BaudRate} value.
      * <p>
-      * The value must be a decimal integer baud rate, for example {@code "9600"}.
+     * The value must be a decimal integer baud rate, for example {@code "9600"}.
      * </p>
-     * 
+     *
      * @param value
      *              String representation of baud rate.
      * @return Matching {@link BaudRate} value.
      * @throws IllegalArgumentException
      *                                  If {@code value} is null, empty, or cannot
-      *                                  be mapped to a defined baud rate.
+     *                                  be mapped to a defined baud rate.
      */
     public static BaudRate forValue(final String value) {
         if (value == null || value.trim().isEmpty()) {
-            throw new IllegalArgumentException("Baudrate string value cannot be null or empty.");
+            throw new IllegalArgumentException(Messages.get("BaudRateRequired"));
         }
         String trimmed = value.trim();
         return forValue(Integer.parseInt(trimmed));

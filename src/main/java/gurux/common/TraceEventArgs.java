@@ -1,36 +1,30 @@
-//
 // --------------------------------------------------------------------------
-//  Gurux Ltd
-// 
+// Gurux Ltd
 //
+// Copyright (c) Gurux Ltd.
 //
-// Filename:        $HeadURL$
+// This file is part of Gurux Device Framework.
 //
-// Version:         $Revision$,
-//                  $Date$
-//                  $Author$
+// Commit: $Format:%H$
+// Date:   $Format:%cI$
 //
-// Copyright (c) Gurux Ltd
+// This software is available under either of the following licenses:
 //
-//---------------------------------------------------------------------------
+// 1. GNU General Public License, version 2 only (GPL-2.0-only).
+//    See the LICENSE file included with this distribution.
 //
-//  DESCRIPTION
+// 2. A commercial license granted by Gurux Ltd under a separate written
+//    agreement. Use under this option requires a valid commercial license
+//    and is governed by the terms of that agreement.
 //
-// This file is a part of Gurux Device Framework.
+// If you have not obtained a commercial license from Gurux Ltd,
+// use of this software is governed by GPL-2.0-only.
 //
-// Gurux Device Framework is Open Source software; you can redistribute it
-// and/or modify it under the terms of the GNU General Public License 
-// as published by the Free Software Foundation; version 2 of the License.
-// Gurux Device Framework is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of 
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
-// See the GNU General Public License for more details.
+// Commercial licensing: https://www.gurux.fi/
 //
-// More information of Gurux products: http://www.gurux.org
-//
-// This code is licensed under the GNU General Public License v2. 
-// Full text may be retrieved at http://www.gnu.org/licenses/gpl-2.0.txt
-//---------------------------------------------------------------------------
+// SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
+// --------------------------------------------------------------------------
+
 package gurux.common;
 
 import java.text.DateFormat;
@@ -41,7 +35,8 @@ import java.util.logging.Logger;
 import gurux.common.enums.TraceTypes;
 
 /**
- * Argument class for IGXMedia connection and disconnection events.
+ * Describes media trace output. Data and dates are retained by reference except
+ * when the byte-range constructor copies its input. Callers coordinate access.
  * 
  * @author Gurux Ltd.
  */
@@ -60,7 +55,7 @@ public class TraceEventArgs {
     private Object traceData;
 
     /**
-     * Constructor.
+     * Creates a trace event with the current time and supplied data reference.
      * 
      * @param type
      *             Trace type.
@@ -74,7 +69,7 @@ public class TraceEventArgs {
     }
 
     /**
-     * Constructor.
+     * Creates a trace event with the current time and a copy of a byte range.
      * 
      * @param type
      *               Trace type.
@@ -84,6 +79,9 @@ public class TraceEventArgs {
      *               Index where data copy is started.
      * @param length
      *               How many bytes are included to data.
+     * @throws NullPointerException if data is null.
+     * @throws NegativeArraySizeException if length is negative.
+     * @throws IndexOutOfBoundsException if the range lies outside data.
      */
     public TraceEventArgs(final TraceTypes type, final byte[] data,
             final int index, final int length) {
@@ -177,6 +175,11 @@ public class TraceEventArgs {
         return String.valueOf(getData());
     }
 
+    /**
+     * Formats the timestamp, trace type, and hexadecimal trace data.
+     * @return Formatted event description.
+     * @throws NullPointerException if the timestamp or trace type is null.
+     */
     @Override
     public final String toString() {
         DateFormat df = new SimpleDateFormat("HH:mm:ss");

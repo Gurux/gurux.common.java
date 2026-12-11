@@ -1,36 +1,29 @@
-//
 // --------------------------------------------------------------------------
-//  Gurux Ltd
-// 
+// Gurux Ltd
 //
+// Copyright (c) Gurux Ltd.
 //
-// Filename:        $HeadURL$
+// This file is part of Gurux Device Framework.
 //
-// Version:         $Revision$,
-//                  $Date$
-//                  $Author$
+// Commit: $Format:%H$
+// Date:   $Format:%cI$
 //
-// Copyright (c) Gurux Ltd
+// This software is available under either of the following licenses:
 //
-//---------------------------------------------------------------------------
+// 1. GNU General Public License, version 2 only (GPL-2.0-only).
+//    See the LICENSE file included with this distribution.
 //
-//  DESCRIPTION
+// 2. A commercial license granted by Gurux Ltd under a separate written
+//    agreement. Use under this option requires a valid commercial license
+//    and is governed by the terms of that agreement.
 //
-// This file is a part of Gurux Device Framework.
+// If you have not obtained a commercial license from Gurux Ltd,
+// use of this software is governed by GPL-2.0-only.
 //
-// Gurux Device Framework is Open Source software; you can redistribute it
-// and/or modify it under the terms of the GNU General Public License 
-// as published by the Free Software Foundation; version 2 of the License.
-// Gurux Device Framework is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of 
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
-// See the GNU General Public License for more details.
+// Commercial licensing: https://www.gurux.fi/
 //
-// More information of Gurux products: http://www.gurux.org
-//
-// This code is licensed under the GNU General Public License v2. 
-// Full text may be retrieved at http://www.gnu.org/licenses/gpl-2.0.txt
-//---------------------------------------------------------------------------
+// SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
+// --------------------------------------------------------------------------
 
 package gurux.common;
 
@@ -52,17 +45,17 @@ public class MediaStateEventArgs {
     private boolean accept;
 
     /**
-     * Constructor.
+     * Creates an event with no state and acceptance enabled.
      */
     public MediaStateEventArgs() {
         setAccept(true);
     }
 
     /**
-     * Constructor.
+     * Creates an event for the supplied state with acceptance initially false.
      * 
      * @param mediaState
-     *                   New media state.
+     *            New media state.
      */
     public MediaStateEventArgs(final MediaState mediaState) {
         super();
@@ -82,18 +75,18 @@ public class MediaStateEventArgs {
      * State information from media state.
      * 
      * @param value
-     *              Media state.
+     *            Media state.
      */
     public final void setState(final MediaState value) {
         state = value;
     }
 
     /**
-     * Get is media connection accepted.
+     * Reports whether the connection is accepted.
      * 
-     * @return Is connection accepted.
+     * @return True if the connection is accepted.
      */
-    public final boolean getAccept() {
+    public final boolean isAccept() {
         return accept;
     }
 
@@ -101,7 +94,7 @@ public class MediaStateEventArgs {
      * Set is media connection accepted.
      * 
      * @param value
-     *              Is connection accepted.
+     *            Is connection accepted.
      */
     public final void setAccept(final boolean value) {
         accept = value;

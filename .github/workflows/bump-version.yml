@@ -1,0 +1,82 @@
+# --------------------------------------------------------------------------
+# Gurux Ltd
+#
+# Copyright (c) Gurux Ltd.
+#
+# This file is part of Gurux Device Framework.
+#
+# Commit: $Format:%H$
+# Date:   $Format:%cI$
+#
+# This software is available under either of the following licenses:
+#
+# 1. GNU General Public License, version 2 only (GPL-2.0-only).
+#    See the LICENSE file included with this distribution.
+#
+# 2. A commercial license granted by Gurux Ltd under a separate written
+#    agreement. Use under this option requires a valid commercial license
+#    and is governed by the terms of that agreement.
+#
+# If you have not obtained a commercial license from Gurux Ltd,
+# use of this software is governed by GPL-2.0-only.
+#
+# Commercial licensing: https://www.gurux.fi/
+#
+# SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
+# --------------------------------------------------------------------------
+
+name: Increment POM version after push
+
+on:
+  push:
+    branches:
+      - '**'
+
+permissions:
+  contents: write
+
+jobs:
+  increment-version:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the pushed branch
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+      - name: Test version increment logic
+        shell: pwsh
+        run: ./.github/scripts/test-bump-pom-version.ps1
+      - name: Increment and push the project version
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+          PUSH_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          marker="Version-Bump-For: $TARGET_BRANCH@$PUSH_SHA"
+          # Each push has its own job. Retry against the latest branch tip if another
+          # job or user pushes first; never force-push or overwrite their commits.
+          for attempt in 1 2 3 4 5; do
+            git fetch --no-tags origin "refs/heads/$TARGET_BRANCH"
+            git checkout -B automated-version-bump FETCH_HEAD
+            # A rerun of an already completed job must not increment a second time.
+            if git log --format=%B --fixed-strings --grep="$marker" | grep -Fx "$marker" >/dev/null; then
+              echo 'This push already has a version increment.'
+              exit 0
+            fi
+            version="$(pwsh -NoLogo -NoProfile -File .github/scripts/bump-pom-version.ps1)"
+            git add -- pom.xml
+            git commit -m "chore: bump version to $version" -m "$marker" -- pom.xml
+            if git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+              echo "Incremented project version to $version."
+              exit 0
+            fi
+            echo "Push attempt $attempt failed; retrying against the latest branch."
+          done
+          echo 'Version push failed after five attempts. Check branch rules and workflow write permissions.' >&2
+          exit 1

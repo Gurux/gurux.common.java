@@ -1,65 +1,64 @@
-//
 // --------------------------------------------------------------------------
-//  Gurux Ltd
-// 
+// Gurux Ltd
 //
+// Copyright (c) Gurux Ltd.
 //
-// Filename:        $HeadURL$
+// This file is part of Gurux Device Framework.
 //
-// Version:         $Revision$,
-//                  $Date$
-//                  $Author$
+// Commit: $Format:%H$
+// Date:   $Format:%cI$
 //
-// Copyright (c) Gurux Ltd
+// This software is available under either of the following licenses:
 //
-//---------------------------------------------------------------------------
+// 1. GNU General Public License, version 2 only (GPL-2.0-only).
+//    See the LICENSE file included with this distribution.
 //
-//  DESCRIPTION
+// 2. A commercial license granted by Gurux Ltd under a separate written
+//    agreement. Use under this option requires a valid commercial license
+//    and is governed by the terms of that agreement.
 //
-// This file is a part of Gurux Device Framework.
+// If you have not obtained a commercial license from Gurux Ltd,
+// use of this software is governed by GPL-2.0-only.
 //
-// Gurux Device Framework is Open Source software; you can redistribute it
-// and/or modify it under the terms of the GNU General Public License 
-// as published by the Free Software Foundation; version 2 of the License.
-// Gurux Device Framework is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of 
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. 
-// See the GNU General Public License for more details.
+// Commercial licensing: https://www.gurux.fi/
 //
-// More information of Gurux products: http://www.gurux.org
-//
-// This code is licensed under the GNU General Public License v2. 
-// Full text may be retrieved at http://www.gnu.org/licenses/gpl-2.0.txt
-//---------------------------------------------------------------------------
+// SPDX-License-Identifier: GPL-2.0-only OR LicenseRef-Gurux-Commercial
+// --------------------------------------------------------------------------
 
 package gurux.common;
 
 import java.lang.reflect.Type;
 
+
 /**
- * ReceiveArgs class is used when data is read synchronously.
+ * Mutable receive conditions and reply storage for synchronous or asynchronous
+ * reads. Each pending operation must own its parameters exclusively; do not
+ * modify or reuse an instance until completion. Replies accumulate across
+ * operations unless explicitly cleared. The shared buffer supports byte arrays
+ * and UTF-8 strings.
  * 
+ * @see GXSynchronousMediaBase
+ * @see IGXAsyncMedia
  * @author Gurux Ltd.
- *
  * @param <T>
  *            Data type.
  */
 public class ReceiveParameters<T> {
     /**
-     * How long reply message is waited.
+     * Maximum wait in milliseconds; zero polls and -1 waits indefinitely.
      */
     private int waitTime;
 
     /**
-     * Is all data read when End of packet is found.
+     * Whether completion or an active timeout returns all unread bytes.
      */
     private boolean allData;
     /**
-     * Received data.
+     * Accumulated reply, or null before data is returned.
      */
     private T reply;
     /**
-     * Is data peek.
+     * Whether returned bytes remain unread in the buffer.
      */
     private boolean peek;
     /**
@@ -67,19 +66,20 @@ public class ReceiveParameters<T> {
      */
     private Object eop;
     /**
-     * Minimum count of bytes waited for.
+     * Requested count, also the minimum packet length when EOP is set.
      */
     private int count;
     /**
-     * Reply type.
+     * Runtime reply type used to convert received bytes.
      */
     private Type replyType;
 
     /**
-     * Constructor.
+     * Creates receive conditions with an indefinite wait and no packet
+     * condition.
      * 
      * @param type
-     *             Reply type.
+     *            Runtime reply type used to convert received bytes.
      */
     public ReceiveParameters(final Type type) {
         replyType = type;
@@ -88,11 +88,11 @@ public class ReceiveParameters<T> {
     }
 
     /**
-     * If true, returns the bytes from the buffer without removing.
+     * Checks whether received bytes remain available in the receive buffer.
      * 
-     * @return True, if bytes are not remove from the buffer.
+     * @return true to inspect bytes without consuming them
      */
-    public final boolean getPeek() {
+    public final boolean isPeek() {
         return peek;
     }
 
@@ -100,17 +100,17 @@ public class ReceiveParameters<T> {
      * Set that bytes are read from the buffer without removing.
      * 
      * @param value
-     *              True, if bytes are not remove from the buffer.
+     *            True, if bytes are not remove from the buffer.
      */
     public final void setPeek(final boolean value) {
         peek = value;
     }
 
     /**
-     * The end of packet (EOP) waited for.
-     * 
-     * The EOP can, for example be a single byte ('0xA1'), a string ("OK") or an
-     * array of bytes.
+     * The end of packet (EOP) waited for. The EOP can, for example be a single
+     * byte ('0xA1'), a string ("OK") or an array of bytes. An Object[]
+     * specifies alternative terminators; the earliest matching end at or beyond
+     * Count completes the packet. Strings use UTF-8.
      * 
      * @return end of packet.
      */
@@ -122,38 +122,44 @@ public class ReceiveParameters<T> {
      * The end of packet (EOP) waited for.
      * 
      * @param value
-     *              End of packet.
+     *            End of packet.
      */
     public final void setEop(final Object value) {
         eop = value;
     }
 
     /**
-     * The number of reply data bytes to be read.
+     * Requested reply length without EOP, or minimum packet length including
+     * EOP. A receive that returns data resets this value to zero; configure it
+     * again before reusing these parameters for another count-based receive.
      * 
-     * @return Count can be between 0 and n bytes.
-     * 
+     * @return Nonnegative byte count; zero requires EOP or all-data mode.
      */
     public final int getCount() {
         return count;
     }
 
     /**
-     * The number of reply data bytes to be read.
+     * Requested reply length without EOP, or minimum packet length including
+     * EOP. A receive that returns data resets this value to zero; configure it
+     * again before reusing these parameters for another count-based receive.
      * 
      * @param value
-     *              Count can be between 0 and n bytes.
+     *            Nonnegative byte count; zero requires EOP or all-data mode.
+     * @throws IllegalArgumentException
+     *             if value is negative
      */
     public final void setCount(final int value) {
         if (value < 0) {
-            throw new IllegalArgumentException("Count");
+            throw new IllegalArgumentException(Messages.get("InvalidCount"));
         }
         count = value;
     }
 
     /**
-     * Maximum time, in milliseconds, to wait for reply data. WaitTime -1
-     * (Default value) indicates infinite wait time.
+     * Maximum time, in milliseconds, to wait for reply data, including time
+     * queued behind another receiver. Zero polls without waiting; -1 (default)
+     * waits indefinitely. Values below -1 are invalid.
      * 
      * @return Maximum wait time.
      */
@@ -162,49 +168,57 @@ public class ReceiveParameters<T> {
     }
 
     /**
-     * Maximum time, in milliseconds, to wait for reply data. WaitTime -1
-     * (Default value) indicates infinite wait time.
+     * Maximum time, in milliseconds, to wait for reply data, including time
+     * queued behind another receiver. Zero polls without waiting; -1 (default)
+     * waits indefinitely. Values below -1 are invalid.
      * 
      * @param value
-     *              Maximum wait time.
+     *            Maximum wait time.
      */
     public final void setWaitTime(final int value) {
         waitTime = value;
     }
 
     /**
-     * If True, all the reply data is moved from the buffer to reply data.
+     * Checks whether all buffered data can be returned, including a partial
+     * reply when the receive times out.
      * 
-     * @return Is all data read from the buffer.
+     * @return true to return all available reply data
      */
-    public final boolean getAllData() {
+    public final boolean isAllData() {
         return allData;
     }
 
     /**
-     * If True, all the reply data is moved from the buffer to reply data.
+     * Whether all unread bytes are returned when a condition is met, or as a
+     * partial reply when the active receive times out. A partial timeout
+     * returns false. Peek still prevents consumption; cancellation preserves
+     * unread bytes.
      * 
      * @param value
-     *              Is all data read from the buffer.
+     *            Is all data read from the buffer.
      */
     public final void setAllData(final boolean value) {
         allData = value;
     }
 
     /**
-     * Get received reply data.
+     * Returns the accumulated reply, including any previous reply supplied by
+     * the caller.
      * 
-     * @return Received data.
+     * @return Accumulated reply, or null before data is returned.
      */
     public final T getReply() {
         return reply;
     }
 
     /**
-     * Set received data.
+     * Sets or clears the accumulated reply. Pass null before an independent
+     * exchange. The value must match the runtime reply type; the receive engine
+     * validates conversion before consuming unread bytes.
      * 
      * @param value
-     *              Received data.
+     *            Accumulated reply, or null before data is returned.
      */
     @SuppressWarnings("unchecked")
     public final void setReply(final Object value) {
