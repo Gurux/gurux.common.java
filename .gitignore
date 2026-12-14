@@ -219,3 +219,5 @@ nbproject/private/private.properties
 nbproject/genfiles.properties
 pom.xml.releaseBackup
 release.properties
+/.vscode
+/src/test

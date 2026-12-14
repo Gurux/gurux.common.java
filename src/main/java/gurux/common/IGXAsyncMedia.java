@@ -32,7 +32,8 @@ import java.util.concurrent.CompletableFuture;
 /**
  * Extends IGXMedia with asynchronous connection and data operations.
  *
- * <p>Implementations serialize lifecycle operations. Opening an already open
+ * <p>Connection lifecycle changes are serialized. Sends wait asynchronously for
+ * their destination's writer. Receives remain independent. Opening an already open
  * media is a no-op; a second concurrent open fails with IllegalStateException.
  * Close cancels an in-progress open, waits for cleanup and finishes background
  * connection work before completing. Repeated and concurrent closes safely
@@ -106,5 +107,74 @@ public interface IGXAsyncMedia extends IGXMedia {
     interface SynchronousScope extends AutoCloseable {
         /** Releases this scope exactly once, from any thread. */
         @Override void close();
+    }
+
+
+    /**
+     * Opens with a deadline. Expiry requests acquisition cleanup.
+     * @param timeout positive duration
+     * @param unit duration unit
+     * @return future completing with null when ready, or exceptionally on invalid
+     * arguments, transport failure or TimeoutException. Await closeAsync before retrying.
+     */
+    default CompletableFuture<Void> openAsync(long timeout, java.util.concurrent.TimeUnit unit) {
+        return GXDeadline.start(this::openAsync, timeout, unit);
+    }
+
+    /**
+     * Bounds the caller's wait for shutdown. Cleanup continues after cancellation or expiry.
+     * @param timeout positive duration
+     * @param unit duration unit
+     * @return future completing with null after shutdown or exceptionally on invalid
+     * arguments, shutdown failure or TimeoutException
+     */
+    default CompletableFuture<Void> closeAsync(long timeout, java.util.concurrent.TimeUnit unit) {
+        return GXDeadline.start(this::closeAsync, timeout, unit);
+    }
+
+    /**
+     * Sends with a deadline. Waiting for the writer counts toward the deadline.
+     * Interrupting active I/O may close the session. Partial transmission is possible.
+     * @param data bytes to send
+     * @param receiver destination or null for the default
+     * @param timeout positive duration
+     * @param unit duration unit
+     * @return future completing with null on transmission or exceptionally on invalid
+     * arguments, transport failure or TimeoutException
+     */
+    default CompletableFuture<Void> sendAsync(byte[] data, String receiver, long timeout,
+            java.util.concurrent.TimeUnit unit) {
+        return GXDeadline.start(() -> sendAsync(data, receiver), timeout, unit);
+    }
+
+    /**
+     * Sends to the default destination with the same cancellation rules as
+     * {@link #sendAsync(byte[], String, long, java.util.concurrent.TimeUnit)}.
+     * @param data bytes to send
+     * @param timeout positive duration
+     * @param unit duration unit
+     * @return future completing with null on transmission or exceptionally on failure or expiry
+     */
+    default CompletableFuture<Void> sendAsync(byte[] data, long timeout, java.util.concurrent.TimeUnit unit) {
+        return sendAsync(data, null, timeout, unit);
+    }
+
+    /**
+     * Receives like {@link #receiveAsync(ReceiveParameters)} with immediate validation
+     * failures also delivered through the future. Use the parameter wait time for
+     * polling, finite waits or indefinite waits. Cancellation preserves buffered bytes.
+     * @param <T> byte array or UTF-8 string
+     * @param args receive conditions and reply storage
+     * @return future completing with true for a packet, false on timeout or closure,
+     * or exceptionally for invalid conditions, a closed start or transport failure
+     */
+    default <T> CompletableFuture<Boolean> receiveResultAsync(ReceiveParameters<T> args) {
+        try {
+            return receiveAsync(args);
+        } catch (RuntimeException error) {
+            CompletableFuture<Boolean> failed = new CompletableFuture<>();
+            failed.completeExceptionally(error);
+            return failed;
+        }
     }
 }

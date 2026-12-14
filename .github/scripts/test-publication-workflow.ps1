@@ -27,185 +27,259 @@
 
 <#
 .SYNOPSIS
-Tests workflow reservations with local Git and a mock Maven Central response.
+Tests atomic release reservation and recovery with temporary local Git remotes.
 .DESCRIPTION
-Extracts the exact workflow step, uses temporary local bare repositories, and
-replaces curl with a fixture. No remote repository or publication is contacted.
+Exercises both main and master, literal and property-based SCM tags, original
+source isolation, concurrent-event order, tag floors, Central failures, retries
+and broken mappings. Maven builds are omitted and Central responses are mocked.
+No external repository, package publication or production credential is used.
 #>
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$repository = (Resolve-Path (Join-Path $PSScriptRoot '../..')).ProviderPath
-$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('gurux-publish-tests-' + [guid]::NewGuid().ToString('N'))
-$remote = Join-Path $testRoot 'remote.git'
-$seed = Join-Path $testRoot 'seed'
-$mockBin = Join-Path $testRoot 'bin'
+$prepareScript = Join-Path $PSScriptRoot 'prepare-maven-release.ps1'
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('gurux-release-tests-' + [guid]::NewGuid().ToString('N'))
 $utf8 = [Text.UTF8Encoding]::new($false)
-$environment = @{}
-foreach ($name in @('GITHUB_WORKSPACE','RUNNER_TEMP','PUSH_SHA','GITHUB_OUTPUT','REPOSITORY_ROOT','ARTIFACT_ID','MOCK_CENTRAL_VERSION','MOCK_CENTRAL_STATUS','MOCK_BIN','PATH')) {
-    $environment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-}
 $bash = (Get-Command bash -ErrorAction SilentlyContinue).Source
 if ($IsWindows) {
     $bash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'bin/bash.exe'
 }
-if (-not $bash -or -not (Test-Path -LiteralPath $bash)) {
-    throw 'Bash is required; on Windows install Git for Windows.'
-}
+$checks = 0
 
 function Invoke-TestGit {
-    <# Runs Git in a fixture and returns output, failing on a nonzero exit code. #>
-    param([string] $Directory, [string[]] $GitArgs)
-    $output = & git -C $Directory @GitArgs 2>&1
-    if ($LASTEXITCODE -ne 0) {
+    <# Runs Git in a fixture and returns output without exposing real credentials. #>
+    param([string] $At, [string[]] $GitArgs, [switch] $AllowFailure)
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = & git -C $At @GitArgs 2>&1
+    $code = $LASTEXITCODE
+    if ($code -ne 0 -and -not $AllowFailure) {
         throw ($output | Out-String)
     }
     return ($output | Out-String).Trim()
 }
 
-function Convert-TestPath {
-    <# Converts fixture paths for Bash without constructing shell commands. #>
-    param([string] $Path)
-    $result = $Path.Replace('\', '/')
-    if ($IsWindows -and $result -match '^([A-Za-z]):/(.*)$') {
-        return '/' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2]
+function New-TestPush {
+    <# Creates a later user commit without discarding the bot's version updates. #>
+    param([string] $Name)
+    Invoke-TestGit $seed @('pull','--ff-only','origin',$branch) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $seed ($Name + '.txt')),$Name,$utf8)
+    Invoke-TestGit $seed @('add','--',($Name + '.txt')) | Out-Null
+    Invoke-TestGit $seed @('commit','-m',$Name) | Out-Null
+    Invoke-TestGit $seed @('push','origin',"HEAD:refs/heads/$branch") | Out-Null
+    return Invoke-TestGit $seed @('rev-parse','HEAD')
+}
+
+function Invoke-TestRelease {
+    <# Starts from a fresh exact-SHA checkout, matching a GitHub Actions rerun. #>
+    param([string] $Sha, [string] $Name, [switch] $ExpectFailure, [switch] $Build)
+    $checkout = Join-Path $fixture $Name
+    Invoke-TestGit $fixture @('clone','--quiet','--branch',$branch,$remote,$checkout) | Out-Null
+    Invoke-TestGit $checkout @('checkout','--detach',$Sha) | Out-Null
+    $failed = $false
+    $result = $null
+    try {
+        $result = & $prepareScript -Branch $branch -SourceSha $Sha -RepositoryPath $checkout -CentralProbe $probe -TempRoot $fixture -Build:$Build
+    } catch {
+        $failed = $true
+        $failureMessage = $_.Exception.Message
+        if (-not $ExpectFailure) {
+            throw
+        }
+    }
+    if ($ExpectFailure) {
+        if (-not $failed) {
+            throw 'The invalid release was accepted.'
+        }
+        if ((Invoke-TestGit $checkout @('rev-parse','HEAD')) -cne $Sha -or
+                (Invoke-TestGit $checkout @('status','--porcelain','--untracked-files=no'))) {
+            $actualHead = Invoke-TestGit $checkout @('rev-parse','HEAD')
+            $actualStatus = Invoke-TestGit $checkout @('status','--porcelain','--untracked-files=no')
+            throw "A failed preparation did not restore its source checkout: $failureMessage; HEAD=$actualHead; expected=$Sha; status=$actualStatus"
+        }
+        return
+    }
+    if ($result.Source -cne $Sha -or $result.Tag -cne "v$($result.Version)") {
+        throw 'Release output does not match the push.'
+    }
+    $tagCommit = Invoke-TestGit $remote @('rev-parse',"refs/tags/$($result.Tag)^{commit}")
+    $parent = Invoke-TestGit $remote @('rev-parse',"$tagCommit^")
+    $changed = Invoke-TestGit $remote @('diff-tree','--no-commit-id','--name-only','-r',$Sha,$tagCommit)
+    if ($result.Commit -cne $tagCommit -or $parent -cne $Sha -or $changed -cne 'pom.xml') {
+        throw 'The tag does not identify a POM-only child of the source commit.'
     }
     return $result
 }
 
-function Invoke-Reservation {
-    <# Runs a simulated push job and verifies its original source checkout is unchanged. #>
-    param([string] $Sha, [string] $Label, [switch] $ExpectFailure)
-    $checkout = Join-Path $testRoot $Label
-    Invoke-TestGit $testRoot @('clone','--quiet',$remote,$checkout) | Out-Null
-    Invoke-TestGit $checkout @('checkout','--detach',$Sha) | Out-Null
-    $before = [IO.File]::ReadAllText((Join-Path $checkout 'pom.xml'))
-    $runner = Join-Path $testRoot ($Label + '-temp')
-    New-Item -ItemType Directory -Path $runner | Out-Null
-    $outputPath = Join-Path $runner 'output.txt'
-    $env:GITHUB_WORKSPACE = Convert-TestPath $checkout
-    $env:RUNNER_TEMP = Convert-TestPath $runner
-    $env:PUSH_SHA = $Sha
-    $env:GITHUB_OUTPUT = Convert-TestPath $outputPath
-    $env:REPOSITORY_ROOT = 'org/gurux/gurux.common'
-    $env:ARTIFACT_ID = 'gurux.common'
-    Push-Location $checkout
-    try {
-        & $bash --noprofile --norc (Convert-TestPath $shellPath) *> (Join-Path $testRoot ($Label + '.log'))
-        $code = $LASTEXITCODE
-    } finally {
-        Pop-Location
+function Set-TestHook {
+    <# Installs a shell hook in the local bare remote to exercise atomic push rejection. #>
+    param([string] $Text)
+    if (-not $bash -or -not (Test-Path -LiteralPath $bash)) {
+        throw 'Git Bash or Bash is required to exercise receive-hook failures.'
     }
-    if ($before -cne [IO.File]::ReadAllText((Join-Path $checkout 'pom.xml')) -or $Sha -cne (Invoke-TestGit $checkout @('rev-parse','HEAD'))) {
-        throw 'Reservation changed the source commit or source POM.'
+    $path = Join-Path $remote 'hooks/pre-receive'
+    [IO.File]::WriteAllText($path,$Text.Replace("`r`n","`n") + "`n",$utf8)
+    & $bash -c 'chmod +x "$1"' -- $path.Replace('\','/')
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Unable to enable the receive hook.'
     }
-    if ($ExpectFailure) {
-        if ($code -eq 0) {
-            throw 'Expected reservation failure.'
-        }
-        return
-    }
-    if ($code -ne 0) {
-        throw [IO.File]::ReadAllText((Join-Path $testRoot ($Label + '.log')))
-    }
-    $line = Get-Content -LiteralPath $outputPath | Where-Object { $_ -match '^version=' }
-    return $line.Substring(8).Trim()
-}
-
-function New-UserPush {
-    <# Pushes a real fixture change and returns the event's source commit SHA. #>
-    param([string] $Name)
-    Invoke-TestGit $seed @('pull','--ff-only','origin','master') | Out-Null
-    [IO.File]::WriteAllText((Join-Path $seed ($Name + '.txt')), $Name, $utf8)
-    Invoke-TestGit $seed @('add','--',($Name + '.txt')) | Out-Null
-    Invoke-TestGit $seed @('commit','-m',$Name) | Out-Null
-    Invoke-TestGit $seed @('push','origin','HEAD:master') | Out-Null
-    return Invoke-TestGit $seed @('rev-parse','HEAD')
 }
 
 try {
-    New-Item -ItemType Directory -Force $testRoot,$seed,$mockBin | Out-Null
-    Invoke-TestGit $testRoot @('init','--bare','--initial-branch=master',$remote) | Out-Null
-    Invoke-TestGit $seed @('init','--initial-branch=master') | Out-Null
-    Invoke-TestGit $seed @('config','user.name','Local publication test') | Out-Null
-    Invoke-TestGit $seed @('config','user.email','publication-test@example.invalid') | Out-Null
-    Invoke-TestGit $seed @('remote','add','origin',$remote) | Out-Null
-    New-Item -ItemType Directory -Force (Join-Path $seed '.github/scripts') | Out-Null
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bump-pom-version.ps1') -Destination (Join-Path $seed '.github/scripts/bump-pom-version.ps1')
-    [IO.File]::WriteAllText((Join-Path $seed 'pom.xml'),'<project><version>2.0.1-SNAPSHOT</version></project>',$utf8)
-    Invoke-TestGit $seed @('add','.') | Out-Null
-    Invoke-TestGit $seed @('commit','-m','Initial source') | Out-Null
-    Invoke-TestGit $seed @('push','origin','HEAD:master') | Out-Null
-    $first = Invoke-TestGit $seed @('rev-parse','HEAD')
-    $workflow = [IO.File]::ReadAllText((Join-Path $repository '.github/workflows/bump-version.yml'))
-    $block = [regex]::Match($workflow,'(?s)      - name: Reserve a unique release version on master.*?        run: \|\r?\n(?<body>.*?)(?=      - name:|\z)')
-    if (-not $block.Success) {
-        throw 'Reservation step was not found in the workflow.'
-    }
-    $shellPath = Join-Path $testRoot 'reserve.sh'
-    $shell = [regex]::Replace($block.Groups['body'].Value,'(?m)^          ','').Replace("`r`n","`n")
-        $shell = 'export PATH="$MOCK_BIN:$PATH"' + "`n" + '[[ "$(command -v curl)" == "$MOCK_BIN/curl" ]] || { echo "Missing curl fixture" >&2; exit 1; }' + "`n" + $shell
-    [IO.File]::WriteAllText($shellPath,$shell,$utf8)
-    $curlStub = @('#!/bin/bash','url="${!#}"','if [[ -n "${MOCK_CENTRAL_STATUS:-}" ]]; then','  printf ''%s'' "$MOCK_CENTRAL_STATUS"','elif [[ -n "${MOCK_CENTRAL_VERSION:-}" && "$url" == *"-$MOCK_CENTRAL_VERSION.pom" ]]; then','  printf ''200''','else','  printf ''404''','fi') -join "`n"
-    $stubPath = Join-Path $mockBin 'curl'
-    [IO.File]::WriteAllText($stubPath,$curlStub + "`n",$utf8)
-    & $bash -c 'chmod +x "$1"' -- (Convert-TestPath $stubPath)
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Unable to enable the curl fixture.'
-    }
-    $env:PATH = $mockBin + [IO.Path]::PathSeparator + $env:PATH
-    $env:MOCK_BIN = Convert-TestPath $mockBin
-    $env:MOCK_CENTRAL_VERSION = ''
-    $env:MOCK_CENTRAL_STATUS = ''
-    if ((Invoke-Reservation $first 'initial') -cne '2.0.2') {
-        throw 'Initial reservation did not use 2.0.2.'
-    }
-    $head = Invoke-TestGit $remote @('rev-parse','master')
-    if ((Invoke-Reservation $first 'rerun') -cne '2.0.2' -or $head -cne (Invoke-TestGit $remote @('rev-parse','master'))) {
-        throw 'Rerun did not reuse the existing reservation.'
-    }
-    $second = New-UserPush 'second-user-change'
-    $hook = "#!/bin/sh`nif [ ! -f rejected-once-marker ]; then`n  touch rejected-once-marker`n  exit 1`nfi`nexit 0`n"
-    $hookPath = Join-Path $remote 'hooks/pre-receive'
-    [IO.File]::WriteAllText($hookPath,$hook,$utf8)
-    & $bash -c 'chmod +x "$1"' -- (Convert-TestPath $hookPath)
-    if ((Invoke-Reservation $second 'retry') -cne '2.0.3' -or -not [IO.File]::ReadAllText((Join-Path $testRoot 'retry.log')).Contains('Reservation push attempt 1 failed')) {
-        throw 'Rejected-push retry was not exercised successfully.'
-    }
-    $third = New-UserPush 'third-user-change'
-    $fourth = New-UserPush 'fourth-user-change'
-    if ((Invoke-Reservation $fourth 'newer-event') -cne '2.0.4' -or (Invoke-Reservation $third 'older-event') -cne '2.0.5') {
-        throw 'Pending events did not receive distinct sequential versions.'
-    }
-    foreach ($name in @('second-user-change','third-user-change','fourth-user-change')) {
-        if ((Invoke-TestGit $remote @('show',"master:$name.txt")) -cne $name) {
-            throw 'A user commit was lost.'
+    New-Item -ItemType Directory -Path $testRoot | Out-Null
+    foreach ($branch in @('master','main')) {
+        $fixture = Join-Path $testRoot $branch
+        $remote = Join-Path $fixture 'remote.git'
+        $seed = Join-Path $fixture 'seed'
+        New-Item -ItemType Directory -Force $fixture,$seed | Out-Null
+        Invoke-TestGit $fixture @('init','--bare',"--initial-branch=$branch",$remote) | Out-Null
+        Invoke-TestGit $seed @('init',"--initial-branch=$branch") | Out-Null
+        Invoke-TestGit $seed @('config','user.name','Local release test') | Out-Null
+        Invoke-TestGit $seed @('config','user.email','release-test@example.invalid') | Out-Null
+        Invoke-TestGit $seed @('remote','add','origin',$remote) | Out-Null
+        $properties = ''
+        $scm = 'HEAD'
+        if ($branch -eq 'main') {
+            $properties = '<properties><scm.tag>HEAD</scm.tag></properties>'
+            $scm = '${scm.tag}'
         }
+        $pom = '<project xmlns="http://maven.apache.org/POM/4.0.0"><groupId>org.gurux</groupId><artifactId>fixture</artifactId><version>2.0.1-SNAPSHOT</version>' + $properties + '<scm><tag>' + $scm + '</tag></scm></project>'
+        [IO.File]::WriteAllText((Join-Path $seed 'pom.xml'),$pom,$utf8)
+        [IO.File]::WriteAllText((Join-Path $seed 'source.txt'),'original source',$utf8)
+        Invoke-TestGit $seed @('add','.') | Out-Null
+        Invoke-TestGit $seed @('commit','-m','Original source') | Out-Null
+        Invoke-TestGit $seed @('push','origin',"HEAD:refs/heads/$branch") | Out-Null
+        $first = Invoke-TestGit $seed @('rev-parse','HEAD')
+        $second = New-TestPush 'newer-code'
+        $state = @{ Published = [Collections.Generic.HashSet[string]]::new(); Status = 0; RaceAction = $null }
+        $probe = {
+            param($Uri)
+            if ($state.Status) {
+                return $state.Status
+            }
+            if ($state.RaceAction) {
+                $action = $state.RaceAction
+                $state.RaceAction = $null
+                & $action
+            }
+            foreach ($value in $state.Published) {
+                if ($Uri.EndsWith("-$value.pom")) {
+                    return 200
+                }
+            }
+            return 404
+        }.GetNewClosure()
+        $one = Invoke-TestRelease $first 'first-job'
+        if ($one.Version -cne '2.0.2' -or $one.Published) {
+            throw 'Unexpected first release.'
+        }
+        $development = [xml](Invoke-TestGit $remote @('show',"${branch}:pom.xml"))
+        $developmentTag = [string] $development.project.scm.tag
+        if ($branch -eq 'main') {
+            $developmentTag = [string] $development.project.properties.'scm.tag'
+        }
+        if ([string] $development.project.version -cne '2.0.2-SNAPSHOT' -or $developmentTag -cne 'HEAD') {
+            throw 'The branch must retain a development SNAPSHOT and SCM HEAD.'
+        }
+        $releasedFiles = Invoke-TestGit $remote @('ls-tree','--name-only',$one.Commit)
+        if (($releasedFiles -split '\r?\n') -contains 'newer-code.txt' -or
+                (Invoke-TestGit $remote @('show',"${branch}:newer-code.txt")) -cne 'newer-code') {
+            throw 'The release included later code or the branch lost it.'
+        }
+        $checks++
+        $state.Published.Add('2.0.2') | Out-Null
+        $head = Invoke-TestGit $remote @('rev-parse',$branch)
+        $again = Invoke-TestRelease $first 'rerun-job'
+        if ($again.Commit -cne $one.Commit -or -not $again.Published -or
+                (Invoke-TestGit $remote @('rev-parse',$branch)) -cne $head) {
+            throw 'A successful rerun created another release or lost its publication status.'
+        }
+        $checks++
+        Set-TestHook "#!/bin/sh`nif [ ! -f rejected-once-marker ]; then`n  touch rejected-once-marker`n  exit 1`nfi`nexit 0"
+        $two = Invoke-TestRelease $second 'retry-job'
+        if ($two.Version -cne '2.0.3' -or -not (Test-Path -LiteralPath (Join-Path $remote 'rejected-once-marker'))) {
+            throw 'A rejected atomic push advanced the counter or retry failed.'
+        }
+        $checks++
+        $third = New-TestPush 'third-code'
+        Invoke-TestGit $seed @('tag','-a','v2.0.10','-m','Earlier reserved version') | Out-Null
+        Invoke-TestGit $seed @('push','origin','refs/tags/v2.0.10') | Out-Null
+        $state.Published.Add('2.0.11') | Out-Null
+        $three = Invoke-TestRelease $third 'tag-floor-job'
+        if ($three.Version -cne '2.0.12') {
+            throw 'Tags or published Central versions were not respected.'
+        }
+        $checks++
+        $raceSource = New-TestPush 'race-source'
+        $state.RaceAction = {
+            & git -C $seed pull --ff-only origin $branch 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Race fixture pull failed.'
+            }
+            [IO.File]::WriteAllText((Join-Path $seed 'racing-code.txt'),'racing-code',[Text.UTF8Encoding]::new($false))
+            & git -C $seed add -- racing-code.txt
+            & git -C $seed commit -m 'Concurrent user push' 2>&1 | Out-Null
+            & git -C $seed push origin "HEAD:refs/heads/$branch" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw 'Race fixture push failed.'
+            }
+        }.GetNewClosure()
+        $raced = Invoke-TestRelease $raceSource 'racing-job'
+        if ($raced.Version -cne '2.0.13' -or
+                (Invoke-TestGit $remote @('show',"${branch}:racing-code.txt")) -cne 'racing-code') {
+            throw 'A concurrent push was lost or incorrectly advanced the counter.'
+        }
+        $checks++
+        $fourth = New-TestPush 'fourth-code'
+        $head = Invoke-TestGit $remote @('rev-parse',$branch)
+        $tags = Invoke-TestGit $remote @('tag','--list')
+        $state.Status = 503
+        Invoke-TestRelease $fourth 'unavailable-job' -ExpectFailure
+        if ((Invoke-TestGit $remote @('rev-parse',$branch)) -cne $head -or
+                (Invoke-TestGit $remote @('tag','--list')) -cne $tags) {
+            throw 'A Central error changed remote refs.'
+        }
+        $state.Status = 0
+        $checks++
+        $fakeMaven = Join-Path $fixture 'fake-maven.ps1'
+                $fakeBody = @('Write-Output ''Simulated signing failure''', 'if ($IsWindows) { & $env:COMSPEC /d /c ''exit 1'' } else { & sh -c ''exit 1'' }') -join "`n"
+        [IO.File]::WriteAllText($fakeMaven,$fakeBody + "`n",$utf8)
+        $oldAlias = Get-Alias -Name mvn -Scope Global -ErrorAction SilentlyContinue
+        try {
+            Set-Alias -Name mvn -Value $fakeMaven -Scope Global
+            Invoke-TestRelease $fourth 'build-failed-job' -ExpectFailure -Build
+        } finally {
+            if ($oldAlias) {
+                Set-Alias -Name mvn -Value $oldAlias.Definition -Scope Global
+            } else {
+                Remove-Alias -Name mvn -Scope Global
+            }
+        }
+        if ((Invoke-TestGit $remote @('rev-parse',$branch)) -cne $head -or
+                (Invoke-TestGit $remote @('tag','--list')) -cne $tags) {
+            throw 'A build failure pushed a release reservation.'
+        }
+        $checks++
+        Set-TestHook "#!/bin/sh`nexit 1"
+        Invoke-TestRelease $fourth 'denied-job' -ExpectFailure
+        if ((Invoke-TestGit $remote @('rev-parse',$branch)) -cne $head -or
+                (Invoke-TestGit $remote @('tag','--list')) -cne $tags) {
+            throw 'A denied atomic push partially changed refs.'
+        }
+        $checks++
+        Remove-Item -LiteralPath (Join-Path $remote 'hooks/pre-receive')
+        Invoke-TestGit $remote @('update-ref','refs/tags/v2.0.2',$third) | Out-Null
+        Invoke-TestRelease $first 'damaged-tag-job' -ExpectFailure
+        $checks++
     }
-    $fifth = New-UserPush 'fifth-user-change'
-    $env:MOCK_CENTRAL_VERSION = '2.0.6'
-    $actual = Invoke-Reservation $fifth 'published-version'
-    if ($actual -cne '2.0.7') {
-        throw ("An already published version was not skipped; got $actual. " + [IO.File]::ReadAllText((Join-Path $testRoot 'published-version.log')))
-    }
-    $sixth = New-UserPush 'sixth-user-change'
-    $head = Invoke-TestGit $remote @('rev-parse','master')
-    $env:MOCK_CENTRAL_STATUS = '503'
-    Invoke-Reservation $sixth 'central-unavailable' -ExpectFailure
-    if ($head -cne (Invoke-TestGit $remote @('rev-parse','master'))) {
-        throw 'Unavailable Central changed the version counter.'
-    }
-    Write-Output 'Passed release reservation integration checks: sequential versions, reruns, retries, pending events, user commits, exact source isolation, published versions and Central failure.'
+    Write-Output "Passed $checks atomic release integration scenarios across master and main."
 } finally {
-    foreach ($name in $environment.Keys) {
-        [Environment]::SetEnvironmentVariable($name,$environment[$name],'Process')
+    $resolved = [IO.Path]::GetFullPath($testRoot)
+    $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+    if (-not $resolved.StartsWith($parent,[StringComparison]::OrdinalIgnoreCase) -or
+            [IO.Path]::GetFileName($resolved) -notlike 'gurux-release-tests-*') {
+        throw 'Refusing cleanup outside the owned release-test directory.'
     }
-    $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
-    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-    if (-not $resolvedRoot.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($resolvedRoot) -notlike 'gurux-publish-tests-*') {
-        throw 'Refusing to delete outside the publication-test temporary root.'
-    }
-    if (Test-Path -LiteralPath $resolvedRoot) {
-        Remove-Item -LiteralPath $resolvedRoot -Recurse -Force
+    if (Test-Path -LiteralPath $resolved) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }

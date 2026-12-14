@@ -135,6 +135,42 @@ try {
     Assert-Equal $true $failed 'Invalid explicit release rejected'
     Assert-Equal $before ([IO.File]::ReadAllText($path)) 'Invalid explicit release unchanged'
     $passed++
+    foreach ($case in @(
+        @('2.0.1-SNAPSHOT', @('2.0.2','2.0.10'), '2.0.11'),
+        @('2.1.0', @('2.0.99','3.0.0','2.1.9-rc1'), '2.1.1'),
+        @('2.0.1', @('02.0.99','nonsense'), '2.0.2')
+    )) {
+        [IO.File]::WriteAllText($path, '<project><version>' + $case[0] + '</version></project>', $utf8)
+        Assert-Equal $case[2] (& $scriptPath -PomPath $path -Release -ExistingVersions $case[1] -DryRun) 'Tag-aware version selection'
+        $passed++
+    }
+    foreach ($propertyTag in @($false, $true)) {
+        $properties = ''
+        $tag = 'HEAD'
+        if ($propertyTag) {
+            $properties = '<properties><scm.tag>HEAD</scm.tag></properties>'
+            $tag = '${scm.tag}'
+        }
+        $text = '<project xmlns="http://maven.apache.org/POM/4.0.0"><version>2.0.1-SNAPSHOT</version>' + $properties + '<scm><tag>' + $tag + '</tag></scm></project>'
+        [IO.File]::WriteAllText($path,$text,$utf8)
+        Assert-Equal '2.0.2' (& $scriptPath -PomPath $path -SetVersion '2.0.2' -ScmTag 'v2.0.2' -DryRun) 'SCM dry-run result'
+        Assert-Equal $text ([IO.File]::ReadAllText($path)) 'SCM dry-run unchanged'
+        Assert-Equal '2.0.2' (& $scriptPath -PomPath $path -SetVersion '2.0.2' -ScmTag 'v2.0.2') 'SCM result'
+        $expected = $text.Replace('2.0.1-SNAPSHOT','2.0.2').Replace('HEAD','v2.0.2')
+        Assert-Equal $expected ([IO.File]::ReadAllText($path)) 'SCM literal/property preserved'
+        Assert-Equal '2.0.2-SNAPSHOT' (& $scriptPath -PomPath $path -SetVersion '2.0.2-SNAPSHOT' -ScmTag HEAD) 'Development version result'
+        Assert-Equal ($text.Replace('2.0.1-SNAPSHOT','2.0.2-SNAPSHOT')) ([IO.File]::ReadAllText($path)) 'Development SCM HEAD restored'
+        $passed++
+    }
+    [IO.File]::WriteAllText($path,'<project><version>01.0.1</version></project>',$utf8)
+    $failed = $false
+    try {
+        & $scriptPath -PomPath $path -Release | Out-Null
+    } catch {
+        $failed = $true
+    }
+    Assert-Equal $true $failed 'Ambiguous leading-zero version rejected'
+    $passed++
     Write-Output "Passed $passed version increment tests."
 } finally {
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)

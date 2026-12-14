@@ -38,7 +38,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -385,9 +384,12 @@ public class GXSynchronousMediaBase {
             if (timeout != null) { timeout.cancel(false); }
             // Never invoke application continuations on the timeout thread or
             // while this thread holds the storage monitor (including legacy locks).
-            ForkJoinPool.commonPool().execute(() -> {
-                if (error == null) { future.complete(result); }
-                else { future.completeExceptionally(error); }
+            GXMediaWorkers.COMPLETIONS.execute(() -> {
+                if (error == null) {
+                    future.complete(result);
+                } else {
+                    future.completeExceptionally(error);
+                }
             });
         }
     }

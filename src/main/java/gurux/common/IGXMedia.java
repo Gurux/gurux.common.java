@@ -148,10 +148,11 @@ public interface IGXMedia {
     void setSettings(String value);
 
     /**
-     * Locking this property makes the connection synchronized and stops sending
-     * OnReceived events.
-     * 
-     * @return Locking object.
+     * Acquires a legacy monitor for buffered replies. Leaving a synchronized
+     * block does not close the token. On asynchronous media prefer
+     * {@link IGXAsyncMedia#beginSynchronous()} with try-with-resources.
+     *
+     * @return legacy monitor, explicitly closeable on {@link GXMediaBase}
      */
     Object getSynchronous();
 

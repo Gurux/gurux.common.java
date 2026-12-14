@@ -37,6 +37,10 @@ No Git commands, tags, publishing or Maven release goals are executed.
 POM to update; defaults to the repository root pom.xml relative to this script.
 .PARAMETER Release
 Removes the SNAPSHOT suffix from the incremented version for a Central release.
+.PARAMETER ExistingVersions
+Release versions already reserved by tags; the highest patch in this line is used.
+.PARAMETER ScmTag
+Updates scm/tag, or its referenced property, along with the project version.
 .PARAMETER SetVersion
 Sets an explicit validated version instead of incrementing it.
 .PARAMETER ReadCurrent
@@ -53,6 +57,12 @@ param(
     [string] $PomPath = (Join-Path $PSScriptRoot '../../pom.xml'),
     [Parameter(ParameterSetName = 'Increment')]
     [switch] $Release,
+    [Parameter(ParameterSetName = 'Increment')]
+    [string[]] $ExistingVersions = @(),
+    [Parameter(ParameterSetName = 'Increment')]
+    [Parameter(ParameterSetName = 'Set')]
+    [ValidatePattern('^(HEAD|v[0-9]+\.[0-9]+\.[0-9]+)$')]
+    [string] $ScmTag,
     [Parameter(Mandatory, ParameterSetName = 'Set')]
     [ValidatePattern('^\d+\.\d+\.\d+(?:-SNAPSHOT)?$')]
     [string] $SetVersion,
@@ -101,11 +111,22 @@ if ($ReadCurrent) {
 if ($PSCmdlet.ParameterSetName -eq 'Set') {
     $newVersion = $SetVersion
 } else {
-    $match = [regex]::Match($oldVersion, '^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<suffix>-SNAPSHOT)?$')
+    $match = [regex]::Match($oldVersion, '^(?<major>0|[1-9][0-9]*)\.(?<minor>0|[1-9][0-9]*)\.(?<patch>0|[1-9][0-9]*)(?<suffix>-SNAPSHOT)?$')
     if (-not $match.Success) {
         throw "Unsupported project version: $oldVersion"
     }
-    $patch = [Numerics.BigInteger]::Parse($match.Groups['patch'].Value, [Globalization.CultureInfo]::InvariantCulture) + 1
+    $patch = [Numerics.BigInteger]::Parse($match.Groups['patch'].Value, [Globalization.CultureInfo]::InvariantCulture)
+    foreach ($existing in $ExistingVersions) {
+        $candidate = [regex]::Match($existing, '^(?<major>0|[1-9][0-9]*)\.(?<minor>0|[1-9][0-9]*)\.(?<patch>0|[1-9][0-9]*)$')
+        if ($candidate.Success -and $candidate.Groups['major'].Value -eq $match.Groups['major'].Value -and
+                $candidate.Groups['minor'].Value -eq $match.Groups['minor'].Value) {
+            $value = [Numerics.BigInteger]::Parse($candidate.Groups['patch'].Value, [Globalization.CultureInfo]::InvariantCulture)
+            if ($value -gt $patch) {
+                $patch = $value
+            }
+        }
+    }
+    $patch = $patch + 1
     $suffix = $match.Groups['suffix'].Value
     if ($Release) {
         $suffix = ''
@@ -138,6 +159,53 @@ if (-not $value.Success) {
 }
 $start = $elementOffset + $value.Groups['version'].Index
 $updated = $text.Substring(0, $start) + $newVersion + $text.Substring($start + $oldVersion.Length)
+if ($ScmTag) {
+    $namespace = $project.NamespaceURI
+    $scm = @($project.ChildNodes | Where-Object { $_.LocalName -eq 'scm' -and $_.NamespaceURI -eq $namespace })
+    $tag = @($scm.ChildNodes | Where-Object { $_.LocalName -eq 'tag' -and $_.NamespaceURI -eq $namespace })
+    if ($scm.Count -ne 1 -or $tag.Count -ne 1) {
+        throw 'Expected an explicit scm/tag element.'
+    }
+    $target = 'project/scm/tag'
+    $property = [regex]::Match($tag[0].InnerText.Trim(), '^\$\{(?<name>[A-Za-z0-9_.-]+)\}$')
+    if ($property.Success) {
+        $properties = @($project.ChildNodes | Where-Object { $_.LocalName -eq 'properties' -and $_.NamespaceURI -eq $namespace })
+        $values = @($properties.ChildNodes | Where-Object { $_.LocalName -eq $property.Groups['name'].Value -and $_.NamespaceURI -eq $namespace })
+        if ($properties.Count -ne 1 -or $values.Count -ne 1) {
+            throw 'The scm/tag property must be defined in this POM.'
+        }
+        $target = 'project/properties/' + $property.Groups['name'].Value
+    }
+    $scmReader = [Xml.XmlReader]::Create([IO.StringReader]::new($updated), $settings)
+    $parts = [Collections.Generic.List[string]]::new()
+    $scmOffset = -1
+    try {
+        while ($scmReader.Read()) {
+            if ($scmReader.NodeType -eq [Xml.XmlNodeType]::Element) {
+                while ($parts.Count -gt $scmReader.Depth) {
+                    $parts.RemoveAt($parts.Count - 1)
+                }
+                $parts.Add($scmReader.LocalName)
+                if (($parts -join '/') -eq $target -and $scmReader.NamespaceURI -eq $namespace) {
+                    $lines = @(0) + @([regex]::Matches($updated, "`n") | ForEach-Object { $_.Index + 1 })
+                    $scmOffset = $lines[$scmReader.LineNumber - 1] + $scmReader.LinePosition - 2
+                    break
+                }
+            }
+        }
+    } finally {
+        $scmReader.Dispose()
+    }
+    if ($scmOffset -lt 0) {
+        throw 'Unable to locate the SCM tag in the original XML.'
+    }
+    $scmValue = [regex]::Match($updated.Substring($scmOffset), '^(?<open><[^>]+>)(?<leading>\s*)(?<value>[^<]*?)(?<trailing>\s*)(</[^>]+>)')
+    if (-not $scmValue.Success) {
+        throw 'The SCM tag must contain plain text.'
+    }
+    $scmStart = $scmOffset + $scmValue.Groups['value'].Index
+    $updated = $updated.Substring(0, $scmStart) + $ScmTag + $updated.Substring($scmStart + $scmValue.Groups['value'].Length)
+}
 if (-not $DryRun) {
     [IO.File]::WriteAllText($resolvedPath, $updated, [Text.UTF8Encoding]::new($hasBom))
 }

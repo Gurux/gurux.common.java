@@ -27,39 +27,97 @@
 
 package gurux.common;
 
+import java.lang.ref.PhantomReference;
+import java.lang.ref.ReferenceQueue;
+import java.util.HashSet;
+import java.util.Set;
+
 /**
- * Retains a shared media ownership counter until finalization. The caller owns
- * the array and coordinates concurrent access. Finalization timing is unspecified.
- * 
- * @author Gurux Ltd.
+ * Legacy media ownership token. Close it explicitly, preferably with
+ * try-with-resources. A reference queue also handles abandoned legacy tokens.
  */
-public class GXSync {
-    /**
-     * Synchronize count.
-     */
-    private int[] count;
+public class GXSync implements IGXAsyncMedia.SynchronousScope {
+    /** Abandoned tokens awaiting cleanup on Java 8. */
+    private static final ReferenceQueue<GXSync> QUEUE = new ReferenceQueue<>();
+    /** Keeps cleanup records reachable without retaining their tokens. */
+    private static final Set<Ownership> LIVE = new HashSet<>();
+    /** True while an idle-expiring cleanup worker is active, guarded by LIVE. */
+    private static boolean draining;
+    /** This token's exactly-once release record. */
+    private final Ownership ownership;
 
     /**
-     * Retains the supplied counter and increments its first element.
-     * 
-     * @param value
-     *              Shared owner counter containing at least one element.
-     * @throws NullPointerException if value is null.
-     * @throws ArrayIndexOutOfBoundsException if value is empty.
+     * Acquires one legacy ownership share.
+     * @param value shared counter containing at least one element
+     * @throws NullPointerException if the counter is null
+     * @throws ArrayIndexOutOfBoundsException if the counter is empty
      */
     public GXSync(final int[] value) {
-        count = value;
-        ++count[0];
+        synchronized (value) {
+            ++value[0];
+        }
+        ownership = new Ownership(this, value);
+        synchronized (LIVE) {
+            LIVE.add(ownership);
+            if (!draining) {
+                draining = true;
+                GXMediaWorkers.CLEANUP.execute(GXSync::drain);
+            }
+        }
     }
 
-    /**
-     * Decrements the shared ownership counter during finalization.
-     *
-     * @throws Throwable if superclass finalization fails.
-     */
+    /** Releases this share immediately. Repeated calls have no effect. */
     @Override
-    protected final void finalize() throws Throwable {
-        --count[0];
-        super.finalize(); // not necessary if extending Object.
+    public final void close() {
+        ownership.release();
+    }
+
+    /** Reclaims forgotten legacy tokens until no outstanding shares remain. */
+    private static void drain() {
+        while (true) {
+            synchronized (LIVE) {
+                if (LIVE.isEmpty()) {
+                    draining = false;
+                    return;
+                }
+            }
+            try {
+                Ownership item = (Ownership) QUEUE.remove(1000);
+                if (item != null) {
+                    item.release();
+                }
+            } catch (InterruptedException ex) {
+                // A shared daemon must continue servicing outstanding tokens.
+            }
+        }
+    }
+
+    /** Holds only the shared counter after a token becomes unreachable. */
+    private static final class Ownership extends PhantomReference<GXSync> {
+        /** Legacy array used by the owning media. */
+        private final int[] count;
+
+        /**
+         * Registers a release record.
+         * @param token owner whose lifetime is tracked
+         * @param counter shared counter
+         */
+        Ownership(final GXSync token, final int[] counter) {
+            super(token, QUEUE);
+            count = counter;
+        }
+
+        /** Arbitrates explicit and reference-queue release. */
+        void release() {
+            synchronized (LIVE) {
+                if (!LIVE.remove(this)) {
+                    return;
+                }
+            }
+            clear();
+            synchronized (count) {
+                --count[0];
+            }
+        }
     }
 }
